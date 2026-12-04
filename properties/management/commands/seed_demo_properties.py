@@ -1,8 +1,12 @@
+from datetime import datetime, time, timedelta
+
 from django.core.management import call_command
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.utils import timezone
 
 from accounts.models import User
+from payments.models import Payment
 from properties.models import Application, Property, Unit
 
 V, O = Unit.Status.VACANT, Unit.Status.OCCUPIED
@@ -32,9 +36,17 @@ DEMO_PROPERTIES = [
     },
 ]
 
+# Sample GCash reference for the payment waiting for the owner's confirmation.
+DEMO_GCASH_REFERENCE = '1002003004005'
+
+
+def first_of_month_before(day):
+    return (day.replace(day=1) - timedelta(days=1)).replace(day=1)
+
 
 class Command(BaseCommand):
-    help = 'Create sample properties, units, and one pending application. Skips properties that already exist.'
+    help = ('Create sample properties, units, one pending application, and one approved tenancy with '
+            'rent payments. Skips anything that already exists, so it is safe to run on every deploy.')
 
     @transaction.atomic
     def handle(self, *args, **options):
@@ -61,4 +73,47 @@ class Command(BaseCommand):
                 tenant=tenant, unit=unit,
                 message='I am interested in the two-bedroom unit and can move in next month.',
             )
-            self.stdout.write(self.style.SUCCESS('  create pending application for tenant → Unit 201'))
+            self.stdout.write(self.style.SUCCESS('  create pending application for tenant -> Unit 201'))
+
+        if tenant:
+            self.seed_tenancy(owner, tenant)
+
+    def seed_tenancy(self, owner, tenant):
+        """An approved tenancy so the Rent Payments pages have something to show.
+
+        The demo tenant rents Unit 102 (already Occupied) from two months ago: the first month
+        was paid in cash (confirmed), last month's rent was sent by GCash and is waiting for the
+        owner to confirm it, and this month is still due.
+        """
+        if not owner.gcash_number:
+            owner.gcash_name = owner.gcash_name or owner.get_full_name()
+            owner.gcash_number = '09170000002'
+            owner.save(update_fields=['gcash_name', 'gcash_number'])
+            self.stdout.write(self.style.SUCCESS('  add    GCash details for owner'))
+
+        unit = Unit.objects.filter(property__name='Cebu City Residences', name='Unit 102',
+                                   property__owner=owner, status=Unit.Status.OCCUPIED).first()
+        if unit is None or Application.objects.filter(unit=unit, status=Application.Status.APPROVED).exists():
+            self.stdout.write('  skip   approved tenancy (already exists or Unit 102 not available)')
+            return
+
+        today = timezone.localdate()
+        last_month = first_of_month_before(today)
+        start = first_of_month_before(last_month)
+        tenancy = Application.objects.create(
+            tenant=tenant, unit=unit, preferred_move_in=start, status=Application.Status.APPROVED,
+            approved_at=timezone.make_aware(datetime.combine(start, time(9))),
+            message='Looking for a one-bedroom unit near my office.',
+        )
+        Payment.objects.create(
+            tenancy=tenancy, amount=unit.monthly_rent, method=Payment.Method.CASH,
+            paid_on=start + timedelta(days=4), status=Payment.Status.CONFIRMED, recorded_by=owner,
+            reviewed_at=timezone.now(), note='First month, paid in person.',
+        )
+        if not Payment.objects.filter(reference_number=DEMO_GCASH_REFERENCE).exists():
+            Payment.objects.create(
+                tenancy=tenancy, amount=unit.monthly_rent, method=Payment.Method.GCASH,
+                reference_number=DEMO_GCASH_REFERENCE, paid_on=last_month + timedelta(days=4),
+                status=Payment.Status.PENDING, recorded_by=tenant,
+            )
+        self.stdout.write(self.style.SUCCESS('  create approved tenancy for tenant -> Unit 102, with 2 payments'))
