@@ -1,17 +1,47 @@
 # RentEase: Rental Management Platform
 
-RentEase connects **property owners**, **tenants**, **staff**, and **administrators** in one web app. Owners list properties, tenants find and apply for rentals, and admins manage who can access what.
+RentEase connects **property owners**, **tenants**, **staff**, and **administrators** in one web app. Owners list properties, tenants find and apply for rentals and pay rent, and admins manage who can access what.
+
+## 🌐 Live Deployment
+
+| | |
+|---|---|
+| **Deployment Link** | **https://rentease-g5.onrender.com** |
+| **GitHub Repository** | https://github.com/Phyyyyyyyyyyyy/RentEase-Navarrete-Reuben-G5 |
+| **Final SRS** | [`docs/RentEase-Navarrete-Reuben-G5-SRS.pdf`](docs/RentEase-Navarrete-Reuben-G5-SRS.pdf) |
+
+> The site runs on Render's free plan, which **sleeps after 15 minutes without visitors**. The first page load after that can take up to a minute while it wakes up. After that it's fast.
+
+### Test Accounts
+
+One test account per role. These are **test passwords only**, used for grading and the demo.
+
+| Role | Username | Email | Password |
+|---|---|---|---|
+| Admin | `admin` | admin@rentease.local | `RentEase@2026` |
+| Property Owner | `owner` | owner@rentease.local | `RentEase@2026` |
+| Tenant | `tenant` | tenant@rentease.local | `RentEase@2026` |
+| Staff | `staff` | staff@rentease.local | `RentEase@2026` |
+
+You can sign in with either the username or the email. Sample data is already loaded, so the core feature can be tried right away:
+
+- **Tenant:** browse 3 sample properties, apply for a vacant unit, see one pending and one approved application in **My Applications**, and see monthly rent with a confirmed cash payment and a GCash payment awaiting confirmation in **Rent & Payments**.
+- **Property Owner:** manage the 3 properties and 7 units, approve or reject the tenant's pending application, and confirm or reject the tenant's GCash payment (reference `1002003004005`) in **Rent Payments**.
+- **Admin:** manage users, roles, properties, applications, and payments in **Users & Access** (the Django admin, `/django-admin/`).
 
 | Layer | Technology |
 |---|---|
 | Backend and frontend | **Django 6**, full stack: views and Django templates |
 | Database | **PostgreSQL** hosted on **Supabase** |
+| File uploads | Private **Supabase Storage** bucket (S3 API), shown through signed links |
+| Hosting | **Render** web service: **gunicorn** app server, **WhiteNoise** for static files, HTTPS |
 | Styling | **Tailwind CSS v4** plus the original RentEase stylesheet |
 | Authentication | Django's built-in auth (hashed passwords, sessions) |
 
-> **Current phase: Project Development 2 – Core Feature (Vertical Slice).**
-> Lease, payment, and maintenance modules come in later phases. They appear as "Soon" in the sidebar.
-> The PD2 completion report is in [`docs/`](docs/).
+> **Current phase: Final increment – Deployment and Final SRS.**
+> Built and deployed: the Account Feature, the core feature (property listing and rental applications), rent payments, and the PD3 hardening.
+> Lease management, maintenance requests, and the staff and admin record pages are future work. They appear as "Soon" in the sidebar.
+> The PD2 and PD3 reports and the Final SRS are in [`docs/`](docs/).
 
 ---
 
@@ -158,7 +188,7 @@ DATABASE_URL=postgresql://postgres.<project-ref>:<password>@aws-1-<region>.poole
 ```powershell
 .\venv\Scripts\python manage.py migrate
 .\venv\Scripts\python manage.py seed_demo_users       # optional: one demo account per role
-.\venv\Scripts\python manage.py seed_demo_properties  # optional: 3 sample properties, 7 units, 1 application
+.\venv\Scripts\python manage.py seed_demo_properties  # optional: 3 properties, 7 units, applications, rent payments
 .\venv\Scripts\python manage.py runserver
 ```
 
@@ -170,9 +200,62 @@ Next time, you only need the `runserver` command. The tables and accounts are al
 
 ---
 
-## Demo Accounts
+## Deployment Steps (Render + Supabase)
 
-`seed_demo_users` creates these accounts, all with the password **`RentEase@2026`**:
+These are the steps followed to put RentEase online at https://rentease-g5.onrender.com. The deployed site uses the same Supabase project as the database and file storage.
+
+### What's in the repository for deployment
+
+| File | Purpose |
+|---|---|
+| `render.yaml` | Render **Blueprint**: one free Python web service in Singapore, deployed from `main`, with its environment variables listed (secrets are entered in Render, never committed) |
+| `build.sh` | Build command: installs packages, runs `collectstatic`, applies all migrations, and seeds the test accounts and sample data (skips anything that already exists) |
+| `requirements.txt` | Includes `gunicorn` (production server) and `whitenoise` (static files) |
+| `.python-version` | Tells Render to use Python 3.14 |
+| `config/settings.py` | Production settings, all read from environment variables (see below) |
+
+### Production settings
+
+| Setting | How it's set |
+|---|---|
+| `DEBUG` | `False` (environment variable). Users only ever see the custom error pages. |
+| `SECRET_KEY` | Generated by Render (`generateValue`) and stored as an environment variable. Not in the code. |
+| Database | `DATABASE_URL` environment variable: the Supabase **Session pooler** connection string. Not in the code. |
+| `ALLOWED_HOSTS` / `CSRF_TRUSTED_ORIGINS` | Render sets `RENDER_EXTERNAL_HOSTNAME` (`rentease-g5.onrender.com`), and `settings.py` adds it to `ALLOWED_HOSTS` and `https://rentease-g5.onrender.com` to `CSRF_TRUSTED_ORIGINS`. Extra domains can be added with the `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS` variables (comma-separated). |
+| HTTPS | On Render, `http://` redirects to `https://`, the session and CSRF cookies are HTTPS-only, and HSTS is on. `python manage.py check --deploy` passes. |
+| Static files | `collectstatic` runs during the build; WhiteNoise serves the compressed files through gunicorn. |
+| Uploads | The five `SUPABASE_S3_*` environment variables point uploads at the private Supabase Storage bucket. |
+| Server | `gunicorn config.wsgi:application --workers 2 --timeout 120` (not `runserver`). |
+| Logs | Server errors are printed with their tracebacks to Render's **Logs** tab. |
+
+### Steps
+
+1. **Supabase database.** In the Supabase project, click **Connect** and copy the **Session pooler** URI (port 5432). This is `DATABASE_URL`.
+2. **Supabase Storage.** In **Storage**, create a private bucket (Public bucket **off**). In **Storage → S3**, copy the **endpoint** and **region**, then click **New access key** and copy the **Access key ID** and **Secret access key** (the secret is shown only once).
+3. **Merge to `main`.** The deployment files were built on `deploy/production-settings`, merged into `develop` by Pull Request, then `develop` into `main` by Pull Request. Render deploys from `main`.
+4. **Create the service from the Blueprint.** In the [Render dashboard](https://dashboard.render.com), click **New → Blueprint**, connect the GitHub repository, and pick `main`. Render reads `render.yaml` and creates the **rentease-g5** web service.
+5. **Enter the secrets.** Render asks for the variables marked `sync: false`. Paste each value:
+
+   | Variable | Value |
+   |---|---|
+   | `DATABASE_URL` | Supabase Session pooler URI from step 1 |
+   | `SUPABASE_S3_ENDPOINT` | `https://<project-ref>.storage.supabase.co/storage/v1/s3` |
+   | `SUPABASE_S3_REGION` | The project's region, e.g. `ap-south-1` |
+   | `SUPABASE_S3_ACCESS_KEY_ID` | Access key ID from step 2 |
+   | `SUPABASE_S3_SECRET_ACCESS_KEY` | Secret access key from step 2 |
+   | `SUPABASE_S3_BUCKET` | The bucket name |
+
+   `SECRET_KEY` is generated by Render and `DEBUG` is already `False`.
+6. **Deploy.** Render runs `build.sh` (install, `collectstatic`, `migrate`, seed) and then starts gunicorn. The build log ends with the migrations applied and the seeded accounts.
+7. **Check the live site** in a private window: the home page redirects to HTTPS, CSS and images load, each test account can sign in, the core feature works (browse → apply → approve), a profile photo can be uploaded, and a made-up URL such as https://rentease-g5.onrender.com/nope/ shows the custom 404 page.
+
+Every push to `main` deploys again automatically. Migrations and seeding run on each deploy; seeding never duplicates data.
+
+---
+
+## Local Demo Accounts
+
+`seed_demo_users` creates these accounts, all with the password **`RentEase@2026`**. They're the same accounts as on the live site:
 
 | Role | Username | Email |
 |---|---|---|
@@ -309,8 +392,8 @@ Tests use a temporary database and in-memory file storage, so they never change 
 ## Project Structure
 
 ```
-├── config/                 # Django settings (reads .env) and root URLs
-├── docs/                   # Project Development completion reports (PDF)
+├── config/                 # Django settings (reads .env / environment variables) and root URLs
+├── docs/                   # PD2 and PD3 reports and the Final SRS (PDF)
 ├── properties/             # Core feature: properties, units, rental applications
 │   ├── models.py           # Property, Unit, Application
 │   ├── forms.py            # Property, unit, and application forms with validation
@@ -338,7 +421,10 @@ Tests use a temporary database and in-memory file storage, so they never change 
 ├── static/css/main.css     # Generated stylesheet (npm run tw:build)
 ├── package.json            # Tailwind CLI scripts (build tooling only)
 ├── .env.example            # Template for your local .env
-└── requirements.txt        # Python dependencies
+├── build.sh                # Render build: install, collectstatic, migrate, seed
+├── render.yaml             # Render Blueprint (web service and environment variables)
+├── .python-version         # Python version for Render
+└── requirements.txt        # Python dependencies (includes gunicorn and whitenoise)
 ```
 
 ---
@@ -350,8 +436,11 @@ Tests use a temporary database and in-memory file storage, so they never change 
 | `main` | Stable code only. Updated only by Pull Requests from `develop`. |
 | `develop` | Integration branch, created from `main`. |
 | `feature/<name>` | One branch per feature, created from `develop` and merged back through a Pull Request (e.g. `feature/readme-tests-docs`, `feature/pd2-report-update`). Merged feature branches are kept. |
+| `hardening/<area>`, `test/<area>` | PD3 hardening and tests (e.g. `hardening/access-control`, `test/core-feature-tests`) |
+| `fix/<issue>` | Bug fixes (e.g. `fix/iss-01-supabase-storage`, `fix/iss-02-test-database`) |
+| `deploy/<task>` | Deployment work (e.g. `deploy/production-settings`, `deploy/readme-and-srs`) |
 
-Flow: `feature/<name>` → Pull Request into `develop` → when the increment is done, Pull Request from `develop` into `main`. When opening a Pull Request on GitHub, set **base** to `develop` (GitHub defaults to `main`).
+Flow: work branch (`feature/`, `fix/`, `deploy/`, ...) → Pull Request into `develop` → when the increment is done, Pull Request from `develop` into `main`. When opening a Pull Request on GitHub, set **base** to `develop` (GitHub defaults to `main`).
 
 | Pull Request | From → Into | Contents |
 |---|---|---|
@@ -360,6 +449,14 @@ Flow: `feature/<name>` → Pull Request into `develop` → when the increment is
 | [#3](https://github.com/Phyyyyyyyyyyyy/RentEase-Navarrete-Reuben-G5/pull/3) | `feature/readme-tests-docs` → `develop` | README test and project-structure updates |
 | [#4](https://github.com/Phyyyyyyyyyyyy/RentEase-Navarrete-Reuben-G5/pull/4) | `feature/pd2-report-update` → `develop` | Corrected PD2 report and these workflow notes |
 | [#5](https://github.com/Phyyyyyyyyyyyy/RentEase-Navarrete-Reuben-G5/pull/5) | `develop` → `main` | Project Development 2 release |
+
+Final increment (deployment):
+
+| Pull Request | From → Into | Contents |
+|---|---|---|
+| [#21](https://github.com/Phyyyyyyyyyyyy/RentEase-Navarrete-Reuben-G5/pull/21) | `deploy/production-settings` → `develop` | Production settings, `render.yaml`, `build.sh`, gunicorn, sample data for the live demo |
+| [#22](https://github.com/Phyyyyyyyyyyyy/RentEase-Navarrete-Reuben-G5/pull/22) | `develop` → `main` | Production deployment release (Render deploys from `main`) |
+| `deploy/readme-and-srs` | `deploy/readme-and-srs` → `develop`, then `develop` → `main` | Deployment link, test accounts, and deployment steps in this README; Final SRS PDF in `docs/` |
 
 ---
 
@@ -370,5 +467,8 @@ Flow: `feature/<name>` → Pull Request into `develop` → when the increment is
   - [x] Tenant: browse properties and apply, My Applications (edit, withdraw)
   - [x] Owner: property and unit management, application review
 - [x] Rent payments: monthly billing, GCash payments to the owner, in-person and upfront payments
-- [ ] Lease management
-- [ ] Tenant portal and maintenance
+- [x] **Project Development 3:** Hardening — validation, access control, data integrity, custom error pages, Supabase Storage for uploads, automated tests
+- [x] **Final increment:** Deployment on Render with Supabase, and the Final SRS
+- [ ] Lease management (future work)
+- [ ] Maintenance requests (future work)
+- [ ] Staff and admin pages for property records and applications (future work)
